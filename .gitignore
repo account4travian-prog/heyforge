@@ -1,0 +1,22 @@
+.venv*/
+cache/
+__pycache__/
+*.egg-info/
+build/
+dist/
+# Projects (clips, features, checkpoints) live outside the repo; keep stray ones out.
+*.npy
+*.u8
+*.pt
+# Recordings and audio: your own voice clips must never be committed by accident.
+*.wav
+*.flac
+*.mp3
+*.m4a
+*.ogg
+# Exported models and project output folders, wherever a project folder sits.
+*.pte
+clips/
+features/
+models/
+train/

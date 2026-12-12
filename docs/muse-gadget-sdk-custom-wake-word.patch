@@ -1,0 +1,141 @@
+diff --git a/esp32/components/muse/muse_settings_ui.c b/esp32/components/muse/muse_settings_ui.c
+index 0b4bcfe..daea3db 100644
+--- a/esp32/components/muse/muse_settings_ui.c
++++ b/esp32/components/muse/muse_settings_ui.c
+@@ -1961,7 +1961,7 @@ static void build_sound_page(lv_obj_t *tile)
+ 
+ #if CONFIG_MUSE_WAKEWORD_ENABLE
+     s_wake_sw = switch_row(list, "Wake word", muse_wakeword_enabled(), on_wake_sw);
+-    note(list, "Listens for \"Hey Muse\" so you can start a voice note without holding the talk button.");
++    note(list, "Listens for \"" CONFIG_MUSE_WAKEWORD_PHRASE "\" so you can start a voice note without holding the talk button.");
+ #endif
+ #if CONFIG_MUSE_PHOTO_NOTES
+     switch_row(list, "Photo with voice notes", muse_settings_photo_notes(), on_photo_sw);
+diff --git a/esp32/components/muse/muse_wakeword_glue.c b/esp32/components/muse/muse_wakeword_glue.c
+index 5899af3..60f2ab7 100644
+--- a/esp32/components/muse/muse_wakeword_glue.c
++++ b/esp32/components/muse/muse_wakeword_glue.c
+@@ -46,6 +46,20 @@
+ 
+ static const char *TAG = "muse_wake";
+ 
++/* CONFIG_MUSE_WAKEWORD_PHRASE in capitals, for the "... HEARD" caption. */
++static const char *wake_phrase_upper(void)
++{
++    static char upper[48];
++    if (upper[0] == '\0') {
++        size_t i = 0;
++        for (const char *p = CONFIG_MUSE_WAKEWORD_PHRASE; *p && i + 1 < sizeof(upper); p++) {
++            upper[i++] = (*p >= 'a' && *p <= 'z') ? (char)(*p - 'a' + 'A') : *p;
++        }
++        upper[i] = '\0';
++    }
++    return upper;
++}
++
+ #define TAP_CHUNKS 25                                  /* 500 ms of scheduling slack */
+ #define ITEM_BYTES (sizeof(muse_ww_chunk_t))           /* a numbered chunk */
+ _Static_assert(MUSE_AUDIO_CHUNK == MUSE_WW_CHUNK_FRAMES, "the tap carries whole muse_audio chunks");
+@@ -288,7 +302,7 @@ static void tick(const muse_wakeword_input_t *in)
+         s_arm_gen = atomic_load(&s_disables);
+         s_followup_chain = 0;   /* the wake word starts a new conversation */
+         muse_state_set_asleep(false);   /* like a talk press: the prompt must be seen */
+-        muse_state_set_caption("HEY MUSE HEARD - SPEAK NOW");
++        muse_state_set_caption("%s HEARD - SPEAK NOW", wake_phrase_upper());
+     }
+     if (act & MUSE_WW_ACTION_POST_PTT_DOWN) {
+         /* The seed is the pre-roll through this chunk (at most 1 s). The
+@@ -415,8 +429,8 @@ static void apply_requests(void)
+             }
+             if (s_followup_chain >= FOLLOWUP_CHAIN_MAX) {
+                 s_followup_chain = 0;
+-                ESP_LOGI(TAG, "no follow-up window (%d in a row: say Hey Muse or press to go on)",
+-                         FOLLOWUP_CHAIN_MAX);
++                ESP_LOGI(TAG, "no follow-up window (%d in a row: say %s or press to go on)",
++                         FOLLOWUP_CHAIN_MAX, CONFIG_MUSE_WAKEWORD_PHRASE);
+             } else if (idle && muse_wakeword_listening() && muse_wakeword_core_follow_up(&s_core)) {
+                 s_followup_chain++;
+                 s_armed_us = now;
+diff --git a/esp32/components/muse_wakeword/CMakeLists.txt b/esp32/components/muse_wakeword/CMakeLists.txt
+index 2955c43..3a43b8c 100644
+--- a/esp32/components/muse_wakeword/CMakeLists.txt
++++ b/esp32/components/muse_wakeword/CMakeLists.txt
+@@ -30,6 +30,18 @@ if(CONFIG_MUSE_WAKEWORD_ENABLE)
+     # and ExecuTorch Program::load requires aligned program data.
+     # hey_muse_pte.S.in embeds the model 16-aligned in flash instead.
+     set(HEY_MUSE_PTE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/models/hey_muse.pte")
++    # MUSE_WAKEWORD_MODEL: another model with the same contract (Kconfig).
++    if(CONFIG_MUSE_WAKEWORD_MODEL)
++        if(IS_ABSOLUTE "${CONFIG_MUSE_WAKEWORD_MODEL}")
++            set(HEY_MUSE_PTE_PATH "${CONFIG_MUSE_WAKEWORD_MODEL}")
++        else()
++            set(HEY_MUSE_PTE_PATH "${PROJECT_DIR}/${CONFIG_MUSE_WAKEWORD_MODEL}")
++        endif()
++        if(NOT EXISTS "${HEY_MUSE_PTE_PATH}")
++            message(FATAL_ERROR "MUSE_WAKEWORD_MODEL: ${HEY_MUSE_PTE_PATH} not found")
++        endif()
++        message(STATUS "muse_wakeword: model ${HEY_MUSE_PTE_PATH}")
++    endif()
+     file(SIZE "${HEY_MUSE_PTE_PATH}" HEY_MUSE_PTE_LEN)
+     configure_file(hey_muse_pte.S.in "${CMAKE_CURRENT_BINARY_DIR}/hey_muse_pte.S" @ONLY)
+     set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/hey_muse_pte.S"
+diff --git a/esp32/components/muse_wakeword/Kconfig b/esp32/components/muse_wakeword/Kconfig
+index 5b1bf60..ca91518 100644
+--- a/esp32/components/muse_wakeword/Kconfig
++++ b/esp32/components/muse_wakeword/Kconfig
+@@ -61,6 +61,29 @@ menu "Muse wake word"
+             with the e-paper (FreeInk) UI, which has no wake word
+             controls.
+ 
++    config MUSE_WAKEWORD_MODEL
++        string "Wake word model (.pte); empty = the stock Hey Muse model"
++        default ""
++        depends on MUSE_WAKEWORD_ENABLE
++        help
++            Path to another wake word model, absolute or relative to the
++            project directory (esp32/). It must meet the same contract as
++            models/hey_muse.pte (ww_model.h: the same streaming MixedNet,
++            int8 tensors of the same shapes, the front end's input
++            quantization, output scale 1/256): the runner checks the shapes
++            at start and refuses a model that doesn't match. A
++            microWakeWord-style model exported through ExecuTorch's ESP-NN
++            delegate with that contract (for example by heyforge) meets it.
++            Set MUSE_WAKEWORD_PHRASE to the phrase it listens for.
++
++    config MUSE_WAKEWORD_PHRASE
++        string "Wake phrase shown on the device"
++        default "Hey Muse"
++        depends on MUSE_WAKEWORD_ENABLE
++        help
++            The words the model listens for, as the screen, the settings
++            note and the wakeword.disable command's description name them.
++
+     choice MUSE_WAKEWORD_SENSITIVITY
+         prompt "Wake word sensitivity"
+         default MUSE_WAKEWORD_SENSITIVITY_DEFAULT
+diff --git a/esp32/components/muse_wakeword/ww_runner_espnn.cpp b/esp32/components/muse_wakeword/ww_runner_espnn.cpp
+index a8faabc..16616d0 100644
+--- a/esp32/components/muse_wakeword/ww_runner_espnn.cpp
++++ b/esp32/components/muse_wakeword/ww_runner_espnn.cpp
+@@ -570,7 +570,7 @@ ww_runner_t *ww_runner_create(const ww_config_t *cfg)
+     }
+     clear_stream(r);
+     r->ready = true;
+-    WW_LOGI("Hey Muse runner ready: model %u B, method arena %u B, cutoff %.2f", (unsigned)r->pte_len,
++    WW_LOGI("Wake word runner ready: model %u B, method arena %u B, cutoff %.2f", (unsigned)r->pte_len,
+             (unsigned)r->arena_bytes, (double)r->detector.cutoff);
+ #ifdef ESP_PLATFORM
+     log_heap();
+diff --git a/esp32/main/noise_control.cpp b/esp32/main/noise_control.cpp
+index 929e141..22d7dd8 100644
+--- a/esp32/main/noise_control.cpp
++++ b/esp32/main/noise_control.cpp
+@@ -2042,7 +2042,7 @@ static char *build_register_json(void) {
+ 
+ #if CONFIG_MUSE_WAKEWORD_ENABLE
+     add_command(commands, "wakeword.disable",
+-                "Turn off hands-free \"Hey Muse\" listening at once, ending any "
++                "Turn off hands-free \"" CONFIG_MUSE_WAKEWORD_PHRASE "\" listening at once, ending any "
+                 "hands-free voice note in progress. Only someone at the device "
+                 "can turn it back on. Kept across restarts. Returns enabled and "
+                 "listening (both false).",
